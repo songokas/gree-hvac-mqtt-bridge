@@ -14,13 +14,15 @@ Make sure you have NodeJS (>=8.11.0) installed and run the following (adjust the
 
 ```shell
 npm install
-node index.js \
+MQTT_PASSWORD="" node index.js \
     --hvac-host="192.168.1.255" \
     --mqtt-broker-url="mqtt://localhost" \
     --mqtt-topic-prefix="home/greehvac" \
-    --mqtt-username="" \
-    --mqtt-password=""
+    --mqtt-username=""
 ```
+
+The MQTT password is read from the `MQTT_PASSWORD` environment variable, so it does not show up in the process list.
+The `--mqtt-password` argument is still accepted but not recommended.
 
 ## Supported commands
 

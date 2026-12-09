@@ -92,9 +92,12 @@ let hvac
 
 const mqttOptions = {}
 let authLog = ''
-if (argv['mqtt-username'] && argv['mqtt-password']) {
+// Prefer the environment: command line arguments are visible to every user in the process list
+const mqttPassword = process.env.MQTT_PASSWORD || argv['mqtt-password']
+
+if (argv['mqtt-username'] && mqttPassword) {
   mqttOptions.username = argv['mqtt-username']
-  mqttOptions.password = argv['mqtt-password']
+  mqttOptions.password = mqttPassword
   authLog = ' as "' + mqttOptions.username + '"'
 }
 console.log('[MQTT] Connecting to ' + argv['mqtt-broker-url'] + authLog + '...')

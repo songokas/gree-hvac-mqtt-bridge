@@ -10,7 +10,9 @@ HVAC_HOST=$(jq -r ".hvac_host" $CONFIG_PATH)
 MQTT_BROKER_URL=$(jq -r ".mqtt.broker_url" $CONFIG_PATH)
 MQTT_TOPIC_PREFIX=$(jq -r ".mqtt.topic_prefix" $CONFIG_PATH)
 MQTT_USERNAME=$(jq -r ".mqtt.username" $CONFIG_PATH)
+# Passed to the instances through the environment, command line arguments are visible to every user in `ps`
 MQTT_PASSWORD=$(jq -r ".mqtt.password" $CONFIG_PATH)
+export MQTT_PASSWORD
 MQTT_RETAIN=$(jq -r ".mqtt.retain" $CONFIG_PATH)
 if [ "$MQTT_RETAIN" = null ]; then
   MQTT_RETAIN=false
@@ -35,20 +37,17 @@ if [ "$INSTANCES" -gt 1 ]; then
 			--mqtt-broker-url="${MQTT_BROKER_URL}" \
 			--mqtt-topic-prefix="${MQTT_TOPIC_PREFIX}" \
 			--mqtt-username="${MQTT_USERNAME}" \
-			--mqtt-password="${MQTT_PASSWORD}" \
 			--mqtt-retain="${MQTT_RETAIN}" &
 	done
 else
 	HVAC_HOST=$(jq -r ".devices[0].hvac_host" $CONFIG_PATH);
 	MQTT_TOPIC_PREFIX=$(jq -r ".devices[0].mqtt_topic_prefix" $CONFIG_PATH);
 	echo "Running single instance for $HVAC_HOST"
-	#echo "${HVAC_HOST}, ${MQTT_BROKER_URL}, ${MQTT_TOPIC_PREFIX}, ${MQTT_USERNAME}, ${MQTT_PASSWORD}"
 	/usr/bin/node index.js \
 		--hvac-host="${HVAC_HOST}" \
 		--mqtt-broker-url="${MQTT_BROKER_URL}" \
 		--mqtt-topic-prefix="${MQTT_TOPIC_PREFIX}" \
 		--mqtt-username="${MQTT_USERNAME}" \
-		--mqtt-password="${MQTT_PASSWORD}" \
 		--mqtt-retain="${MQTT_RETAIN}"
 fi
 

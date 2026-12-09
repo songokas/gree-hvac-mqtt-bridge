@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- The MQTT password is passed to the bridge through the `MQTT_PASSWORD`
+  environment variable instead of the `--mqtt-password` argument, so it is no
+  longer visible in the process list. The argument is still accepted.
+
 ## [1.3.0] - 2026-12-09
 
 ### Added
