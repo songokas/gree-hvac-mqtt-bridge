@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- Updated `mqtt` to 5.17, which pulls in a patched `ws` and clears all
+  vulnerabilities in the runtime dependencies.
+
+### Changed
+
+- Updated the `standard` linter to 17.
+
 ## [1.3.1] - 2026-12-09
 
 ### Security
