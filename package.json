@@ -4,7 +4,7 @@
     "description": "MQTT Bridge for controlling Gree smart air conditioners",
     "main": "index.js",
     "scripts": {
-        "test": "standard"
+        "test": "standard && node --test test/device.test.js"
     },
     "keywords": [],
     "author": "Arthur Krupa <arthurkrupa@users.noreply.github.com>",

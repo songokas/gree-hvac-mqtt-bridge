@@ -1,9 +1,11 @@
 'use strict'
 
 const dgram = require('dgram')
-const socket = dgram.createSocket('udp4')
 const encryptionService = require('./encryptionService')()
 const cmd = require('./commandEnums')
+
+// Delays before each resend of an unanswered command (short exponential backoff)
+const COMMAND_RETRY_DELAYS_MS = [500, 1000, 2000]
 
 /**
  * Class representing a single connected device
@@ -12,7 +14,8 @@ class Device {
   /**
      * Create device model and establish UDP connection with remote host
      * @param {object} [options] Options
-     * @param {string} [options.address] HVAC IP address
+     * @param {string} [options.host] HVAC IP address
+     * @param {object} [options.socket] UDP socket (defaults to a new udp4 socket)
      * @callback [options.onStatus] Callback function run on each status update
      * @callback [options.onUpdate] Callback function run after command
      * @callback [options.onConnected] Callback function run once connection is established
@@ -38,11 +41,17 @@ class Device {
          */
     this.device = {}
 
-    // Initialize connection and bind with device
-    this._connectToDevice(this.options.host)
+    // Each Device owns its socket, so several instances never share listeners
+    this.socket = options.socket || dgram.createSocket('udp4')
+    this.statusTimer = null
+    this.pendingCommands = new Map()
 
     // Handle incoming messages
-    socket.on('message', (msg, rinfo) => this._handleResponse(msg, rinfo))
+    this.socket.on('message', (msg, rinfo) => this._handleMessage(msg, rinfo))
+    this.socket.on('error', err => console.error('[UDP] Socket error: %s', err.message))
+
+    // Initialize connection and bind with device
+    this._connectToDevice(this.options.host)
   }
 
   /**
@@ -51,11 +60,11 @@ class Device {
      */
   _connectToDevice (address) {
     try {
-      socket.bind(() => {
+      this.socket.bind(() => {
         const message = Buffer.from(JSON.stringify({ t: 'scan' }))
 
-        socket.setBroadcast(true)
-        socket.send(message, 0, message.length, 7000, address)
+        this.socket.setBroadcast(true)
+        this.socket.send(message, 0, message.length, 7000, address)
 
         console.log('[UDP] Connected to device at %s', address)
       })
@@ -106,7 +115,7 @@ class Device {
       pack: encryptedBoundMessage
     }
     const toSend = Buffer.from(JSON.stringify(request))
-    socket.send(toSend, 0, toSend.length, device.port, device.address)
+    this.socket.send(toSend, 0, toSend.length, device.port, device.address)
   }
 
   /**
@@ -134,6 +143,37 @@ class Device {
   }
 
   /**
+     * Decrypt a message with the device key, handshake messages use the generic key
+     * @param {object} message Parsed UDP message
+     */
+  _decrypt (message) {
+    const key = this.device.key
+
+    if (!key) {
+      return encryptionService.decrypt(message)
+    }
+
+    try {
+      return encryptionService.decrypt(message, key)
+    } catch (err) {
+      return encryptionService.decrypt(message)
+    }
+  }
+
+  /**
+     * Handle raw UDP message, a malformed or undecryptable packet must never crash the bridge
+     * @param {Buffer} msg Raw message
+     * @param {object} rinfo Additional request information
+     */
+  _handleMessage (msg, rinfo) {
+    try {
+      this._handleResponse(msg, rinfo)
+    } catch (err) {
+      console.error('[UDP] Ignoring invalid message from %s: %s', rinfo && rinfo.address, err.message)
+    }
+  }
+
+  /**
      * Handle UDP response from device
      * @param {string} msg Serialized JSON string with message
      * @param {object} rinfo Additional request information
@@ -144,8 +184,7 @@ class Device {
     const message = JSON.parse(msg + '')
 
     // Extract encrypted package from message using device key (if available)
-    const pack = encryptionService.decrypt(message, (this.device || {}).key)
-    //console.log('[UDP] Message received type %s: %s, %s', pack.t, message, JSON.stringify(pack, null, 4))
+    const pack = this._decrypt(message)
     // If package type is response to handshake
     if (pack.t === 'dev') {
       this._setDevice(pack.mac, pack.name || pack.mac, rinfo.address, rinfo.port)
@@ -158,7 +197,8 @@ class Device {
       this._confirmBinding(message.cid, pack.key)
 
       // Start requesting device status on set interval
-      setInterval(this._requestDeviceStatus.bind(this, this.device), 3000)
+      clearInterval(this.statusTimer)
+      this.statusTimer = setInterval(this._requestDeviceStatus.bind(this, this.device), 3000)
       this.options.onConnected(this.device)
       return
     }
@@ -176,11 +216,12 @@ class Device {
     if (pack.t === 'res' && this.device.bound) {
       pack.opt.forEach((opt, i) => {
         if ('val' in pack) {
-            this.device.props[opt] = pack.val[i]
+          this.device.props[opt] = pack.val[i]
         } else {
-            this.device.props[opt] = pack.p[i]
+          this.device.props[opt] = pack.p[i]
         }
       })
+      this._confirmCommands(pack.opt)
       this.options.onUpdate(this.device)
       return
     }
@@ -200,7 +241,72 @@ class Device {
       t: 'cmd'
     }
     this._sendRequest(message)
+    this._watchCommand(message)
   };
+
+  /**
+     * Expect a response to a command and resend it with backoff until the device confirms it.
+     * Commands are tracked per option set, so a newer command for the same options replaces
+     * the older one while commands for other options are left alone.
+     * @param {object} message Command message
+     */
+  _watchCommand (message) {
+    const key = this._commandKey(message.opt)
+
+    this._cancelCommand(key)
+
+    const pending = { message, attempt: 0, timer: null }
+    this.pendingCommands.set(key, pending)
+
+    const schedule = () => {
+      const delay = COMMAND_RETRY_DELAYS_MS[pending.attempt]
+
+      pending.timer = setTimeout(() => {
+        pending.attempt++
+
+        if (pending.attempt > COMMAND_RETRY_DELAYS_MS.length) {
+          this.pendingCommands.delete(key)
+          console.warn('[UDP] No response from %s to %s after %d retries, command may be lost', this.device.name, key, COMMAND_RETRY_DELAYS_MS.length)
+          return
+        }
+
+        console.warn('[UDP] No response from %s to %s, retry %d/%d', this.device.name, key, pending.attempt, COMMAND_RETRY_DELAYS_MS.length)
+        this._sendRequest(message)
+        schedule()
+      }, delay === undefined ? COMMAND_RETRY_DELAYS_MS[COMMAND_RETRY_DELAYS_MS.length - 1] : delay)
+    }
+
+    schedule()
+  }
+
+  /**
+     * Stable identifier of a command: its option codes
+     * @param {string[]} opts Option codes
+     */
+  _commandKey (opts) {
+    return [...opts].sort().join(',')
+  }
+
+  _cancelCommand (key) {
+    const pending = this.pendingCommands.get(key)
+
+    if (pending) {
+      clearTimeout(pending.timer)
+      this.pendingCommands.delete(key)
+    }
+  }
+
+  /**
+     * Mark pending commands as confirmed when a response covers all of their options
+     * @param {string[]} confirmedOpts Option codes from the response
+     */
+  _confirmCommands (confirmedOpts) {
+    for (const [key, pending] of this.pendingCommands) {
+      if (pending.message.opt.every(opt => confirmedOpts.includes(opt))) {
+        this._cancelCommand(key)
+      }
+    }
+  }
 
   /**
      * Send request to a bound device
@@ -221,7 +327,7 @@ class Device {
       pack: encryptedMessage
     }
     const serializedRequest = Buffer.from(JSON.stringify(request))
-    socket.send(serializedRequest, 0, serializedRequest.length, port, address)
+    this.socket.send(serializedRequest, 0, serializedRequest.length, port, address)
   };
 
   /**

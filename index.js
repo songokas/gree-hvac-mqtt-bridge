@@ -3,18 +3,11 @@
 
 const mqtt = require('mqtt')
 const commands = require('./app/commandEnums')
+const { buildStatus } = require('./app/statusMapper')
 const argv = require('minimist')(process.argv.slice(2), {
   string: ['hvac-host', 'mqtt-broker-url', 'mqtt-topic-prefix', 'mqtt-username', 'mqtt-password'],
   '--': true
 })
-
-/**
- * Helper: get property key for value
- * @param {*} value
- */
-function getKeyByValue (object, value) {
-  return Object.keys(object).find(key => object[key] === value)
-}
 
 /**
  * Connect to device
@@ -46,42 +39,29 @@ const deviceState = {
  */
 const publishIfChanged = function (stateProp, newValue, mqttTopic) {
   const pubmqttOptions = {
-    retain: false
+    retain: argv['mqtt-retain'] ? argv['mqtt-retain'] === 'true' : false
   }
-  if (argv['mqtt-retain']) {
-    pubmqttOptions.retain = (argv['mqtt-retain'] == "true")
+
+  if (newValue === deviceState[stateProp]) {
+    return
   }
-  if (newValue !== deviceState[stateProp]) {
-    deviceState[stateProp] = newValue
-    client.publish(mqttTopicPrefix + mqttTopic, newValue, pubmqttOptions)
-  }
+
+  deviceState[stateProp] = newValue
+  client.publish(mqttTopicPrefix + mqttTopic, newValue, pubmqttOptions, (err) => {
+    if (err) {
+      // Forget the value so it is published again on the next status update
+      console.error('[MQTT] Publish to %s failed: %s', mqttTopic, err.message)
+      deviceState[stateProp] = null
+    }
+  })
 }
 
 const deviceOptions = {
   host: argv['hvac-host'],
   onStatus: (deviceModel) => {
-    publishIfChanged('temperature', deviceModel.props[commands.temperature.code].toString(), '/temperature/get')
-    publishIfChanged('fanSpeed', getKeyByValue(commands.fanSpeed.value, deviceModel.props[commands.fanSpeed.code]).toString(), '/fanspeed/get')
-    publishIfChanged('swingHor', getKeyByValue(commands.swingHor.value, deviceModel.props[commands.swingHor.code]).toString(), '/swinghor/get')
-    publishIfChanged('swingVert', getKeyByValue(commands.swingVert.value, deviceModel.props[commands.swingVert.code]).toString(), '/swingvert/get')
-    publishIfChanged('power', getKeyByValue(commands.power.value, deviceModel.props[commands.power.code]).toString(), '/power/get')
-    publishIfChanged('health', getKeyByValue(commands.health.value, deviceModel.props[commands.health.code]).toString(), '/health/get')
-    publishIfChanged('powerSave', getKeyByValue(commands.powerSave.value, deviceModel.props[commands.powerSave.code]).toString(), '/powersave/get')
-    publishIfChanged('lights', getKeyByValue(commands.lights.value, deviceModel.props[commands.lights.code]).toString(), '/lights/get')
-    publishIfChanged('quiet', getKeyByValue(commands.quiet.value, deviceModel.props[commands.quiet.code]).toString(), '/quiet/get')
-    publishIfChanged('blow', getKeyByValue(commands.blow.value, deviceModel.props[commands.blow.code]).toString(), '/blow/get')
-    publishIfChanged('air', getKeyByValue(commands.air.value, deviceModel.props[commands.air.code]).toString(), '/air/get')
-    publishIfChanged('sleep', getKeyByValue(commands.sleep.value, deviceModel.props[commands.sleep.code]).toString(), '/sleep/get')
-    publishIfChanged('turbo', getKeyByValue(commands.turbo.value, deviceModel.props[commands.turbo.code]).toString(), '/turbo/get')
-    /**
-     * Handle "off" mode status
-     * Hass.io MQTT climate control doesn't support power commands through GUI,
-     * so an additional pseudo mode is added
-     */
-    const extendedMode = (deviceModel.props[commands.power.code] === commands.power.value.on)
-      ? getKeyByValue(commands.mode.value, deviceModel.props[commands.mode.code]).toString()
-      : 'off'
-    publishIfChanged('mode', extendedMode, '/mode/get')
+    buildStatus(deviceModel.props).forEach(({ prop, value, topic }) => {
+      publishIfChanged(prop, value, topic)
+    })
   },
   onUpdate: (deviceModel) => {
     console.log('[UDP] Status updated on %s', deviceModel.name)
@@ -129,11 +109,18 @@ client.stream.on('error', e => {
 })
 
 client.on('close', () => {
-  console.log(`[MQTT] Disconnected`)
+  console.log('[MQTT] Disconnected')
 })
 
 client.on('connect', () => {
   console.log('[MQTT] Connected to broker')
+
+  if (hvac) {
+    // Reconnect: keep the existing device connection, just republish the full state
+    Object.keys(deviceState).forEach(prop => { deviceState[prop] = null })
+    return
+  }
+
   hvac = require('./app/deviceFactory').connect(deviceOptions)
 })
 
