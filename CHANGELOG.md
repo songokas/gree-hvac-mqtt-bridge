@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-09
+
 ### Security
 
 - Updated `mqtt` to 5.17, which pulls in a patched `ws` and clears all
