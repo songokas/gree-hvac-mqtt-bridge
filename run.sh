@@ -1,6 +1,8 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-set -e
+# Starts one bridge instance per configured HVAC device
+
+set -euo pipefail
 
 CONFIG_PATH="${1:-"data/options.json"}"
 
@@ -15,6 +17,9 @@ if [ "$MQTT_RETAIN" = null ]; then
 fi
 
 echo "MQTT_RETAIN: ${MQTT_RETAIN}"
+
+# Stop all remaining instances when this script exits for any reason
+trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 
 INSTANCES=$(jq '.devices | length' $CONFIG_PATH)
 
@@ -47,4 +52,9 @@ else
 		--mqtt-retain="${MQTT_RETAIN}"
 fi
 
-wait
+# Exit as soon as any instance dies so the supervisor (systemd/Hass.io) restarts all of them
+if [ "$(jobs -p | wc -l)" -gt 0 ]; then
+	wait -n || true
+	echo "[ERROR] A bridge instance exited, stopping all instances for restart."
+	exit 1
+fi
